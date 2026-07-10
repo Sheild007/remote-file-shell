@@ -1,5 +1,7 @@
 #include "auth.h"
 #include "common.h"
+#include "pool.h"
+#include "server.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -13,6 +15,7 @@
 
 #define MAX_EVENTS 64
 #define IO_TIMEOUT_SEC 30
+#define WORKERS 4
 
 static int adduser(const char *name)
 {
@@ -49,29 +52,44 @@ static int listen_on(int port)
 
 static void add_client(int ep, int lfd)
 {
-	struct epoll_event ev = { .events = EPOLLIN };
+	struct epoll_event ev = { .events = EPOLLIN | EPOLLONESHOT };
 	struct timeval tv = { .tv_sec = IO_TIMEOUT_SEC };
+	struct conn *c;
 	int fd = accept(lfd, NULL, NULL);
 
 	if (fd < 0)
 		return;
+	c = calloc(1, sizeof(*c));
+	c->fd = fd;
+	c->ep = ep;
 	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-	ev.data.fd = fd;
+	ev.data.ptr = c;
 	epoll_ctl(ep, EPOLL_CTL_ADD, fd, &ev);
 }
 
-static void echo_frame(int ep, int fd)
+/*
+ * Runs on a worker. EPOLLONESHOT keeps the fd out of epoll while we own it,
+ * so a connection is never in two workers at once and needs no lock; we hand
+ * it back by re-arming at the end.
+ */
+static void handle_conn(void *arg)
 {
-	static char buf[MAX_PAYLOAD];
+	struct epoll_event ev = { .events = EPOLLIN | EPOLLONESHOT };
+	struct conn *c = arg;
+	char buf[MAX_PAYLOAD];
 	uint32_t len;
 	int type;
 
-	if (recv_frame(fd, &type, buf, &len) < 0 ||
-	    send_frame(fd, type, buf, len) < 0) {
-		epoll_ctl(ep, EPOLL_CTL_DEL, fd, NULL);
-		close(fd);
+	if (recv_frame(c->fd, &type, buf, &len) < 0 ||
+	    send_frame(c->fd, type, buf, len) < 0) {
+		epoll_ctl(c->ep, EPOLL_CTL_DEL, c->fd, NULL);
+		close(c->fd);
+		free(c);
+		return;
 	}
+	ev.data.ptr = c;
+	epoll_ctl(c->ep, EPOLL_CTL_MOD, c->fd, &ev);
 }
 
 static int serve(void)
@@ -84,17 +102,19 @@ static int serve(void)
 		perror("server");
 		return 1;
 	}
-	ev.data.fd = lfd;
+	ev.data.ptr = NULL;
 	epoll_ctl(ep, EPOLL_CTL_ADD, lfd, &ev);
+	pool_start(WORKERS, handle_conn);
 	printf("listening on port %d\n", PORT);
+	fflush(stdout);
 
 	for (;;) {
 		int n = epoll_wait(ep, events, MAX_EVENTS, -1);
 		for (int i = 0; i < n; i++) {
-			if (events[i].data.fd == lfd)
+			if (events[i].data.ptr == NULL)
 				add_client(ep, lfd);
 			else
-				echo_frame(ep, events[i].data.fd);
+				pool_submit(events[i].data.ptr);
 		}
 	}
 }

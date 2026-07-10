@@ -4,7 +4,7 @@ LDFLAGS = -pthread
 
 all: server
 
-server: server.o common.o auth.o sha256.o
+server: server.o common.o auth.o sha256.o pool.o
 	$(CC) $(LDFLAGS) $^ -o $@
 
 %.o: %.c
