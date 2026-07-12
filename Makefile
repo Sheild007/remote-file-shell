@@ -2,7 +2,10 @@ CC = gcc
 CFLAGS = -Wall -Wextra -std=c11 -D_GNU_SOURCE -g
 LDFLAGS = -pthread
 
-all: server
+all: server client
+
+client: client.o common.o
+	$(CC) $(LDFLAGS) $^ -o $@
 
 server: server.o common.o auth.o sha256.o pool.o
 	$(CC) $(LDFLAGS) $^ -o $@
