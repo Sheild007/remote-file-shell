@@ -7,7 +7,7 @@ all: server client
 client: client.o common.o
 	$(CC) $(LDFLAGS) $^ -o $@
 
-server: server.o common.o auth.o sha256.o pool.o
+server: server.o common.o auth.o sha256.o pool.o ops.o
 	$(CC) $(LDFLAGS) $^ -o $@
 
 %.o: %.c

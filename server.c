@@ -4,6 +4,8 @@
 #include "server.h"
 
 #include <arpa/inet.h>
+#include <stdarg.h>
+#include <time.h>
 #include <netinet/in.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,6 +18,24 @@
 #define MAX_EVENTS 64
 #define IO_TIMEOUT_SEC 30
 #define WORKERS 4
+
+void server_log(const char *fmt, ...)
+{
+	char stamp[32];
+	struct tm tm;
+	time_t now = time(NULL);
+	char msg[256];
+	va_list ap;
+
+	localtime_r(&now, &tm);
+	strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", &tm);
+	va_start(ap, fmt);
+	vsnprintf(msg, sizeof(msg), fmt, ap);
+	va_end(ap);
+	/* One printf call so lines from different workers do not interleave. */
+	printf("[%s] %s\n", stamp, msg);
+	fflush(stdout);
+}
 
 static int adduser(const char *name)
 {
@@ -77,12 +97,12 @@ static void handle_conn(void *arg)
 {
 	struct epoll_event ev = { .events = EPOLLIN | EPOLLONESHOT };
 	struct conn *c = arg;
-	char buf[MAX_PAYLOAD];
+	char buf[MAX_PAYLOAD + 1];
 	uint32_t len;
 	int type;
 
-	if (recv_frame(c->fd, &type, buf, &len) < 0 ||
-	    send_frame(c->fd, type, buf, len) < 0) {
+	if (recv_frame(c->fd, &type, buf, &len) < 0 || type != REQ ||
+	    (buf[len] = '\0', ops_handle(c, buf)) < 0) {
 		epoll_ctl(c->ep, EPOLL_CTL_DEL, c->fd, NULL);
 		close(c->fd);
 		free(c);
