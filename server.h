@@ -8,7 +8,7 @@ struct conn {
 	int ep;
 	int logged_in;
 	char user[33];
-	char cwd[256];
+	char cwd[512];
 };
 
 void server_log(const char *fmt, ...);
