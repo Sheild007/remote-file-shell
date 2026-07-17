@@ -4,12 +4,14 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 #define PATHBUF 512
 
@@ -109,6 +111,27 @@ static int resolve(struct conn *c, const char *arg, char *logical, char *real)
 	return 0;
 }
 
+/* Resolves a mandatory path argument; on failure the error is already sent. */
+static int need_path(struct conn *c, const char *arg, char *logical, char *real)
+{
+	if (!arg[0]) {
+		reply_err(c, "missing path");
+		return -1;
+	}
+	if (resolve(c, arg, logical, real) < 0) {
+		reply_err(c, "path outside your home");
+		return -1;
+	}
+	return 0;
+}
+
+static int finish(struct conn *c, int rc, const char *arg)
+{
+	if (rc < 0)
+		return reply_err(c, "%s: %s", arg, strerror(errno));
+	return reply_ok(c, "");
+}
+
 static int do_pwd(struct conn *c, char *args)
 {
 	(void)args;
@@ -178,6 +201,77 @@ static int do_ls(struct conn *c, char *args)
 	return reply_ok(c, "");
 }
 
+static int do_mkdir(struct conn *c, char *args)
+{
+	char logical[PATHBUF], real[PATHBUF];
+
+	if (need_path(c, args, logical, real) < 0)
+		return 0;
+	return finish(c, mkdir(real, 0755), args);
+}
+
+static int do_rmdir(struct conn *c, char *args)
+{
+	char logical[PATHBUF], real[PATHBUF];
+
+	if (need_path(c, args, logical, real) < 0)
+		return 0;
+	if (strcmp(logical, "/") == 0)
+		return reply_err(c, "cannot remove your home directory");
+	return finish(c, rmdir(real), args);
+}
+
+static int do_touch(struct conn *c, char *args)
+{
+	char logical[PATHBUF], real[PATHBUF];
+	int fd, rc;
+
+	if (need_path(c, args, logical, real) < 0)
+		return 0;
+	fd = open(real, O_WRONLY | O_CREAT, 0644);
+	if (fd < 0)
+		return finish(c, -1, args);
+	rc = futimens(fd, NULL);
+	close(fd);
+	return finish(c, rc, args);
+}
+
+static int do_rm(struct conn *c, char *args)
+{
+	char logical[PATHBUF], real[PATHBUF];
+
+	if (need_path(c, args, logical, real) < 0)
+		return 0;
+	return finish(c, unlink(real), args);
+}
+
+static int do_mv(struct conn *c, char *args)
+{
+	char l1[PATHBUF], r1[PATHBUF], l2[PATHBUF], r2[PATHBUF], moved[2 * PATHBUF];
+	char *dst = strchr(args, ' ');
+	struct stat st;
+	int exists;
+
+	if (!dst)
+		return reply_err(c, "usage: mv <source> <destination>");
+	*dst++ = '\0';
+	if (need_path(c, args, l1, r1) < 0 || need_path(c, dst, l2, r2) < 0)
+		return 0;
+	if (strcmp(l1, "/") == 0)
+		return reply_err(c, "cannot move your home directory");
+
+	/* Like mv(1): moving onto a directory puts the source inside it. */
+	exists = stat(r2, &st) == 0;
+	if (exists && S_ISDIR(st.st_mode)) {
+		const char *base = strrchr(r1, '/') + 1;
+		snprintf(moved, sizeof(moved), "%s/%s", r2, base);
+		return finish(c, rename(r1, moved), args);
+	}
+	if (exists)
+		return reply_err(c, "%s: already exists", dst);
+	return finish(c, rename(r1, r2), args);
+}
+
 static const struct {
 	const char *name;
 	int (*fn)(struct conn *, char *);
@@ -185,6 +279,11 @@ static const struct {
 	{ "pwd", do_pwd },
 	{ "cd", do_cd },
 	{ "ls", do_ls },
+	{ "mkdir", do_mkdir },
+	{ "rmdir", do_rmdir },
+	{ "touch", do_touch },
+	{ "rm", do_rm },
+	{ "mv", do_mv },
 };
 
 /* Returns -1 only when the connection is unusable and should be closed. */
