@@ -272,6 +272,61 @@ static int do_mv(struct conn *c, char *args)
 	return finish(c, rename(r1, r2), args);
 }
 
+/* Streams a file as DATA frames; the caller sends the closing OK. */
+static int stream_file(struct conn *c, const char *real, const char *arg)
+{
+	char buf[16384];
+	struct stat st;
+	ssize_t n;
+	int fd = open(real, O_RDONLY);
+
+	if (fd < 0)
+		return reply_err(c, "%s: %s", arg, strerror(errno));
+	if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)) {
+		close(fd);
+		return reply_err(c, "%s: not a regular file", arg);
+	}
+	while ((n = read(fd, buf, sizeof(buf))) > 0) {
+		if (reply_data(c, buf, n) < 0) {
+			close(fd);
+			return -1;
+		}
+	}
+	close(fd);
+	if (n < 0)
+		return reply_err(c, "%s: %s", arg, strerror(errno));
+	return reply_ok(c, "");
+}
+
+static int do_cat(struct conn *c, char *args)
+{
+	char logical[PATHBUF], real[PATHBUF];
+
+	if (need_path(c, args, logical, real) < 0)
+		return 0;
+	return stream_file(c, real, args);
+}
+
+static int do_write(struct conn *c, char *args)
+{
+	char logical[PATHBUF], real[PATHBUF];
+	char *text = strchr(args, ' ');
+	FILE *f;
+	int rc;
+
+	if (!text)
+		return reply_err(c, "usage: write <file> <text>");
+	*text++ = '\0';
+	if (need_path(c, args, logical, real) < 0)
+		return 0;
+	f = fopen(real, "w");
+	if (!f)
+		return finish(c, -1, args);
+	fprintf(f, "%s\n", text);
+	rc = fclose(f);
+	return finish(c, rc == 0 ? 0 : -1, args);
+}
+
 static const struct {
 	const char *name;
 	int (*fn)(struct conn *, char *);
@@ -284,6 +339,8 @@ static const struct {
 	{ "touch", do_touch },
 	{ "rm", do_rm },
 	{ "mv", do_mv },
+	{ "cat", do_cat },
+	{ "write", do_write },
 };
 
 /* Returns -1 only when the connection is unusable and should be closed. */
