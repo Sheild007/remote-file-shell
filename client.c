@@ -35,39 +35,80 @@ static int connect_server(void)
 }
 
 /*
- * Reads frames until the server's final OK/ERR. DATA frames go to stdout.
+ * Reads frames until the server's final OK/ERR. DATA goes to stdout, or to
+ * the file save_as when downloading. A partial download is deleted.
  * Returns 0 on OK, 1 on ERR, LOST if the connection died.
  */
-static int read_reply(int fd)
+static int read_reply(int fd, const char *save_as)
 {
 	char buf[MAX_PAYLOAD + 1];
+	FILE *out = NULL;
+	int failed = 0;
 	uint32_t len;
 	int type;
 
 	for (;;) {
 		if (recv_frame(fd, &type, buf, &len) < 0) {
 			fprintf(stderr, "connection lost\n");
+			if (out) {
+				fclose(out);
+				remove(save_as);
+			}
 			return LOST;
 		}
 		buf[len] = '\0';
-		if (type == DATA) {
+		if (type == DATA && !save_as) {
 			fwrite(buf, 1, len, stdout);
+		} else if (type == DATA && !failed) {
+			if (!out)
+				out = fopen(save_as, "wb");
+			if (!out || fwrite(buf, 1, len, out) != len) {
+				perror(save_as);
+				failed = 1;
+			}
 		} else if (type == OK || type == ERR) {
+			/* An empty remote file sends no DATA, so create it here. */
+			if (save_as && type == OK && !failed && !out)
+				out = fopen(save_as, "wb");
+			if (save_as && type == OK && !failed && !out) {
+				perror(save_as);
+				failed = 1;
+			}
+			if (out) {
+				if (fclose(out) != 0)
+					failed = 1;
+				if (type == ERR || failed)
+					remove(save_as);
+			}
 			if (len)
 				fprintf(type == OK ? stdout : stderr, "%s%s\n",
 					type == ERR ? "error: " : "", buf);
-			return type == OK ? 0 : 1;
+			return type == OK && !failed ? 0 : 1;
 		}
 	}
 }
 
-static int request(int fd, const char *line)
+static int request(int fd, const char *line, const char *save_as)
 {
 	if (send_frame(fd, REQ, line, strlen(line)) < 0) {
 		fprintf(stderr, "connection lost\n");
 		return LOST;
 	}
-	return read_reply(fd);
+	return read_reply(fd, save_as);
+}
+
+/* Downloads into the current local directory under the remote file's name. */
+static int download(int fd, const char *line)
+{
+	const char *path = line + 4;
+	const char *name = strrchr(path, '/');
+
+	name = name ? name + 1 : path;
+	if (!*name) {
+		fprintf(stderr, "usage: get <file>\n");
+		return 1;
+	}
+	return request(fd, line, name);
 }
 
 static int login(int fd, const char *name)
@@ -79,7 +120,7 @@ static int login(int fd, const char *name)
 		if (read_password("Password: ", pass, sizeof(pass)) < 0)
 			return 1;
 		snprintf(line, sizeof(line), "login %s %s", name, pass);
-		r = request(fd, line);
+		r = request(fd, line, NULL);
 	}
 	memset(pass, 0, sizeof(pass));
 	memset(line, 0, sizeof(line));
@@ -123,7 +164,10 @@ static int shell(int fd)
 				fprintf(stderr, "already logged in as %s\n", user);
 			else if (login(fd, line + 6) == LOST)
 				return 1;
-		} else if (line[0] && request(fd, line) == LOST) {
+		} else if (strncmp(line, "get ", 4) == 0) {
+			if (download(fd, line) == LOST)
+				return 1;
+		} else if (line[0] && request(fd, line, NULL) == LOST) {
 			return 1;
 		}
 		interrupted = 0;

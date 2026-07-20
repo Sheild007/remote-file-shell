@@ -340,6 +340,7 @@ static const struct {
 	{ "rm", do_rm },
 	{ "mv", do_mv },
 	{ "cat", do_cat },
+	{ "get", do_cat },
 	{ "write", do_write },
 };
 
