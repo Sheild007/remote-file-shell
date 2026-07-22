@@ -327,6 +327,73 @@ static int do_write(struct conn *c, char *args)
 	return finish(c, rc == 0 ? 0 : -1, args);
 }
 
+static int write_all(int fd, const char *p, size_t n)
+{
+	while (n > 0) {
+		ssize_t w = write(fd, p, n);
+		if (w < 0 && errno == EINTR)
+			continue;
+		if (w <= 0)
+			return -1;
+		p += w;
+		n -= w;
+	}
+	return 0;
+}
+
+/*
+ * Upload: reply OK (ready), then take DATA frames until END. The data goes to
+ * "<name>.part" and is renamed on success, so readers never see a half-written
+ * file and a cancelled or dropped upload leaves the old file untouched.
+ * On a disk error we keep reading until END so the stream stays in sync.
+ */
+static int do_put(struct conn *c, char *args)
+{
+	char logical[PATHBUF], real[PATHBUF], part[PATHBUF + 8];
+	char buf[MAX_PAYLOAD];
+	uint32_t len;
+	int type, fd, failed = 0;
+
+	if (need_path(c, args, logical, real) < 0)
+		return 0;
+	snprintf(part, sizeof(part), "%s.part", real);
+	fd = open(part, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd < 0)
+		return finish(c, -1, args);
+	if (reply_ok(c, "") < 0)
+		goto drop;
+
+	for (;;) {
+		if (recv_frame(c->fd, &type, buf, &len) < 0)
+			goto drop;
+		if (type == DATA) {
+			if (!failed && write_all(fd, buf, len) < 0)
+				failed = 1;
+		} else if (type == END) {
+			break;
+		} else {
+			close(fd);
+			unlink(part);
+			return type == CANCEL ? reply_err(c, "upload cancelled") : -1;
+		}
+	}
+	if (close(fd) < 0)
+		failed = 1;
+	if (failed || rename(part, real) < 0) {
+		int saved = failed ? EIO : errno;
+		unlink(part);
+		errno = saved;
+		return finish(c, -1, args);
+	}
+	server_log("%s uploaded %s", c->user, logical);
+	return reply_ok(c, "uploaded %s", logical);
+
+drop:
+	close(fd);
+	unlink(part);
+	return -1;
+}
+
 static const struct {
 	const char *name;
 	int (*fn)(struct conn *, char *);
@@ -341,6 +408,7 @@ static const struct {
 	{ "mv", do_mv },
 	{ "cat", do_cat },
 	{ "get", do_cat },
+	{ "put", do_put },
 	{ "write", do_write },
 };
 

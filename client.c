@@ -97,6 +97,51 @@ static int request(int fd, const char *line, const char *save_as)
 	return read_reply(fd, save_as);
 }
 
+/* Uploads a local file into the server-side working directory. */
+static int upload(int fd, const char *line)
+{
+	const char *local = line + 4;
+	const char *name = strrchr(local, '/');
+	char req[1100], buf[16384];
+	size_t n;
+	FILE *f;
+	int r;
+
+	name = name ? name + 1 : local;
+	if (!*name) {
+		fprintf(stderr, "usage: put <file>\n");
+		return 1;
+	}
+	f = fopen(local, "rb");
+	if (!f) {
+		perror(local);
+		return 1;
+	}
+
+	snprintf(req, sizeof(req), "put %s", name);
+	r = request(fd, req, NULL);
+	if (r != 0) {
+		fclose(f);
+		return r;
+	}
+	while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+		if (send_frame(fd, DATA, buf, n) < 0) {
+			fclose(f);
+			fprintf(stderr, "connection lost\n");
+			return LOST;
+		}
+	}
+	if (ferror(f))
+		perror(local);
+	r = send_frame(fd, ferror(f) ? CANCEL : END, NULL, 0);
+	fclose(f);
+	if (r < 0) {
+		fprintf(stderr, "connection lost\n");
+		return LOST;
+	}
+	return read_reply(fd, NULL);
+}
+
 /* Downloads into the current local directory under the remote file's name. */
 static int download(int fd, const char *line)
 {
@@ -166,6 +211,9 @@ static int shell(int fd)
 				return 1;
 		} else if (strncmp(line, "get ", 4) == 0) {
 			if (download(fd, line) == LOST)
+				return 1;
+		} else if (strncmp(line, "put ", 4) == 0) {
+			if (upload(fd, line) == LOST)
 				return 1;
 		} else if (line[0] && request(fd, line, NULL) == LOST) {
 			return 1;
