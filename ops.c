@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -272,7 +273,16 @@ static int do_mv(struct conn *c, char *args)
 	return finish(c, rename(r1, r2), args);
 }
 
-/* Streams a file as DATA frames; the caller sends the closing OK. */
+/* True if the client sent CANCEL (or hung up) while we were streaming. */
+static int cancel_requested(int fd)
+{
+	unsigned char hdr[5];
+	ssize_t r = recv(fd, hdr, sizeof(hdr), MSG_DONTWAIT);
+
+	return r == 0 || (r > 0 && hdr[0] == CANCEL);
+}
+
+/* Streams a file as DATA frames, then sends the closing OK. */
 static int stream_file(struct conn *c, const char *real, const char *arg)
 {
 	char buf[16384];
@@ -290,6 +300,10 @@ static int stream_file(struct conn *c, const char *real, const char *arg)
 		if (reply_data(c, buf, n) < 0) {
 			close(fd);
 			return -1;
+		}
+		if (cancel_requested(c->fd)) {
+			close(fd);
+			return reply_err(c, "cancelled");
 		}
 	}
 	close(fd);

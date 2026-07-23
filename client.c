@@ -44,10 +44,16 @@ static int read_reply(int fd, const char *save_as)
 	char buf[MAX_PAYLOAD + 1];
 	FILE *out = NULL;
 	int failed = 0;
+	int cancel_sent = 0;
 	uint32_t len;
 	int type;
 
 	for (;;) {
+		/* Checked between frames: the server stops streaming on CANCEL. */
+		if (interrupted && !cancel_sent) {
+			send_frame(fd, CANCEL, NULL, 0);
+			cancel_sent = 1;
+		}
 		if (recv_frame(fd, &type, buf, &len) < 0) {
 			fprintf(stderr, "connection lost\n");
 			if (out) {
@@ -90,6 +96,7 @@ static int read_reply(int fd, const char *save_as)
 
 static int request(int fd, const char *line, const char *save_as)
 {
+	interrupted = 0;
 	if (send_frame(fd, REQ, line, strlen(line)) < 0) {
 		fprintf(stderr, "connection lost\n");
 		return LOST;
@@ -124,7 +131,7 @@ static int upload(int fd, const char *line)
 		fclose(f);
 		return r;
 	}
-	while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+	while (!interrupted && (n = fread(buf, 1, sizeof(buf), f)) > 0) {
 		if (send_frame(fd, DATA, buf, n) < 0) {
 			fclose(f);
 			fprintf(stderr, "connection lost\n");
@@ -133,7 +140,8 @@ static int upload(int fd, const char *line)
 	}
 	if (ferror(f))
 		perror(local);
-	r = send_frame(fd, ferror(f) ? CANCEL : END, NULL, 0);
+	r = send_frame(fd, ferror(f) || interrupted ? CANCEL : END, NULL, 0);
+	interrupted = 0;
 	fclose(f);
 	if (r < 0) {
 		fprintf(stderr, "connection lost\n");

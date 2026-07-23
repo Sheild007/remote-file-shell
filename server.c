@@ -101,8 +101,13 @@ static void handle_conn(void *arg)
 	uint32_t len;
 	int type;
 
-	if (recv_frame(c->fd, &type, buf, &len) < 0 || type != REQ ||
-	    (buf[len] = '\0', ops_handle(c, buf)) < 0) {
+	/*
+	 * A CANCEL arriving here is late: the transfer it targeted had already
+	 * finished. Ignore it rather than treating it as a protocol error.
+	 */
+	if (recv_frame(c->fd, &type, buf, &len) < 0 ||
+	    (type != REQ && type != CANCEL) ||
+	    (type == REQ && (buf[len] = '\0', ops_handle(c, buf)) < 0)) {
 		epoll_ctl(c->ep, EPOLL_CTL_DEL, c->fd, NULL);
 		close(c->fd);
 		free(c);
