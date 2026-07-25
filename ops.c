@@ -357,20 +357,21 @@ static int write_all(int fd, const char *p, size_t n)
 
 /*
  * Upload: reply OK (ready), then take DATA frames until END. The data goes to
- * "<name>.part" and is renamed on success, so readers never see a half-written
+ * "<name>.part<fd>" and is renamed on success, so readers never see a half-written
  * file and a cancelled or dropped upload leaves the old file untouched.
  * On a disk error we keep reading until END so the stream stays in sync.
  */
 static int do_put(struct conn *c, char *args)
 {
-	char logical[PATHBUF], real[PATHBUF], part[PATHBUF + 8];
+	char logical[PATHBUF], real[PATHBUF], part[PATHBUF + 16];
 	char buf[MAX_PAYLOAD];
 	uint32_t len;
 	int type, fd, failed = 0;
 
 	if (need_path(c, args, logical, real) < 0)
 		return 0;
-	snprintf(part, sizeof(part), "%s.part", real);
+	/* The fd makes the name unique, so two uploads of one file cannot clash. */
+	snprintf(part, sizeof(part), "%s.part%d", real, c->fd);
 	fd = open(part, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	if (fd < 0)
 		return finish(c, -1, args);
